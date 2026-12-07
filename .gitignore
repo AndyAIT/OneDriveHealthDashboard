@@ -1,0 +1,33 @@
+# Secrets and tokens
+.env
+.env.*
+!.env.example
+*.token
+token.json
+.token_cache.json
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Go
+bin/
+
+# Logs and temp
+*.log
+tmp/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
