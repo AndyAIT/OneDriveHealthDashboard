@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OneDrive sync health</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  header { background: #1f2937; color: #fff; padding: 14px 24px; display: flex; gap: 16px; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button.secondary { background: #4b5563; }
+  main { padding: 20px 24px; max-width: 1200px; margin: 0 auto; }
+  .tenant { background: #fff; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 1px 2px #0002; }
+  .tenant > .head { display: flex; gap: 12px; align-items: center; padding: 12px 16px; cursor: pointer; }
+  .tenant .name { font-weight: 600; flex: 1; }
+  .tenant .tid { color: #6b7280; font-size: 12px; font-family: ui-monospace, monospace; }
+  .pill { padding: 2px 10px; border-radius: 999px; font-size: 12px; background: #e5e7eb; }
+  .pill.ok { background: #d1fae5; color: #065f46; }
+  .pill.bad { background: #fee2e2; color: #991b1b; }
+  .pill.warn { background: #fef3c7; color: #92400e; }
+  table { border-collapse: collapse; width: 100%; display: none; }
+  .open table { display: table; }
+  th, td { text-align: left; padding: 8px 16px; border-top: 1px solid #e5e7eb; }
+  th { color: #6b7280; font-weight: 500; font-size: 12px; }
+  .err { color: #991b1b; }
+  .msg { padding: 12px 16px; color: #6b7280; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OneDrive sync health</h1>
+  <span id="summary"></span>
+  <button id="reloadTenants" class="secondary">Refresh tenants</button>
+  <button id="loadAll">Load all</button>
+</header>
+<main id="main"><div class="msg">Loading tenants...</div></main>
+<script>
+const STALE_DAYS = 7;
+const main = document.getElementById("main");
+const cards = [];
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const fmt = s => s ? new Date(s).toLocaleString() : "-";
+const isStale = s => !s || (Date.now() - new Date(s)) > STALE_DAYS * 864e5;
+
+async function getJson(url) {
+  const r = await fetch(url);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+function makeCard(t) {
+  const card = el("div", "tenant");
+  const head = el("div", "head");
+  const name = el("div", "name", t.name);
+  const tid = el("span", "tid", t.tenantId);
+  const status = el("span", "pill", "not loaded");
+  head.append(name, tid, status);
+  const table = el("table");
+  const body = el("tbody");
+  const thead = el("thead");
+  const hr = el("tr");
+  ["Device", "User", "OneDrive", "Errors", "Last up-to-date sync", "Last report"].forEach(h => hr.append(el("th", "", h)));
+  thead.append(hr);
+  table.append(thead, body);
+  card.append(head, table);
+  head.onclick = () => { card.classList.toggle("open"); if (!card.loaded) load(); };
+
+  async function load() {
+    status.className = "pill"; status.textContent = "loading...";
+    try {
+      const rows = await getJson("/api/health?tenant=" + encodeURIComponent(t.tenantId));
+      body.replaceChildren();
+      let errs = 0, stale = 0;
+      for (const r of rows) {
+        const tr = el("tr");
+        const n = r.totalErrorCount || 0;
+        errs += n ? 1 : 0;
+        const old = isStale(r.lastUpToDateSyncTimestamp);
+        stale += old ? 1 : 0;
+        tr.append(el("td", "", r.deviceName || "-"), el("td", "", r.userEmail || r.userName || "-"),
+                  el("td", "", r.oneDriveVersion || "-"), el("td", n ? "err" : "", String(n)),
+                  el("td", old ? "err" : "", fmt(r.lastUpToDateSyncTimestamp)), el("td", "", fmt(r.reportTimestamp)));
+        body.append(tr);
+        for (const d of r.errorDetails || []) {
+          const etr = el("tr");
+          const c = el("td", "err", typeof d === "string" ? d : JSON.stringify(d));
+          c.colSpan = 6;
+          etr.append(c);
+          body.append(etr);
+        }
+      }
+      card.loaded = true;
+      card.stats = { devices: rows.length, errs, stale };
+      status.textContent = `${rows.length} devices, ${errs} with errors, ${stale} stale`;
+      status.className = "pill " + (errs ? "bad" : stale ? "warn" : "ok");
+    } catch (e) {
+      status.textContent = "failed: " + e.message;
+      status.className = "pill bad";
+    }
+    updateSummary();
+  }
+  card.load = load;
+  return card;
+}
+
+function updateSummary() {
+  const done = cards.filter(c => c.stats);
+  const sum = k => done.reduce((a, c) => a + c.stats[k], 0);
+  document.getElementById("summary").textContent = done.length
+    ? `${done.length}/${cards.length} loaded | ${sum("devices")} devices | ${sum("errs")} with errors | ${sum("stale")} stale (>${STALE_DAYS}d)`
+    : "";
+}
+
+async function loadTenants(refresh) {
+  main.replaceChildren(el("div", "msg", "Loading tenants (this can take a minute on refresh)..."));
+  try {
+    const tenants = await getJson("/api/tenants" + (refresh ? "?refresh=1" : ""));
+    cards.length = 0;
+    main.replaceChildren();
+    for (const t of tenants) { const c = makeCard(t); cards.push(c); main.append(c); }
+    if (!tenants.length) main.append(el("div", "msg", "No tenants with Office Apps Administrator found."));
+    updateSummary();
+  } catch (e) {
+    main.replaceChildren(el("div", "msg err", "Failed: " + e.message));
+  }
+}
+
+document.getElementById("reloadTenants").onclick = () => loadTenants(true);
+document.getElementById("loadAll").onclick = async () => {
+  for (const c of cards) await c.load();
+};
+loadTenants(false);
+</script>
+</body>
+</html>

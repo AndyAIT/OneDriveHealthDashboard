@@ -28,10 +28,14 @@ def fetch(url, token):
     return json.loads(urllib.request.urlopen(req, context=ctx).read())
 
 
+def fetch_reports(token, top="50"):
+    data = fetch(f"{BASE}?top={top}&orderby=UserName%20asc", token)
+    return data if isinstance(data, list) else data.get("reports", data.get("value", [data]))
+
+
 def main():
     top = sys.argv[1] if len(sys.argv) > 1 else "50"
-    data = fetch(f"{BASE}?top={top}&orderby=UserName%20asc", get_token())
-    rows = data if isinstance(data, list) else data.get("reports", data.get("value", [data]))
+    rows = fetch_reports(get_token(), top)
     print(f"{'Device':<24}{'User':<32}{'Errors':>6}  {'Last up-to-date sync':<22}{'Last report':<22}")
     for r in rows:
         print(
