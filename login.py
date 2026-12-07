@@ -80,8 +80,8 @@ def main() -> int:
     p.add_argument("--client-id", default=os.environ.get("M365_CLIENT_ID", DEFAULT_CLIENT_ID))
     p.add_argument("--flow", choices=["device", "interactive"], default="device")
     a = p.parse_args()
-    if not a.tenant:
-        print("Provide --tenant or M365_TENANT")
+    if not a.tenant and not a.home_tenant:
+        print("Provide --home-tenant/M365_HOME_TENANT (or --tenant/M365_TENANT)")
         return 2
 
     app, cache = build_app(a.home_tenant or a.tenant, a.client_id)
@@ -98,6 +98,9 @@ def main() -> int:
     if "access_token" not in result:
         print("Login failed:", result.get("error"), "-", result.get("error_description"))
         return 1
+    if not a.tenant:
+        print("Login OK; session cached. Set M365_TENANT to redeem for a customer tenant.")
+        return 0
     print("Login OK; redeeming for target tenant...")
     if not get_cached_token(a.tenant, a.client_id, a.user, a.home_tenant):
         print("Signed in, but could not get a token for the target tenant.")

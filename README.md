@@ -71,7 +71,7 @@ Edit `.env`:
 |---|---|---|
 | `M365_HOME_TENANT` | yes | Your partner tenant domain or ID, where you sign in |
 | `M365_LOGIN_HINT` | yes | Your partner user name |
-| `M365_TENANT` | for the single-tenant scripts | A customer tenant domain or ID |
+| `M365_TENANT` | only for `check_auth.py` and `onedrive_health.py` | A customer tenant domain or ID |
 | `M365_CLIENT_ID` | no | Override the Office client ID |
 | `M365_BEARER_TOKEN` | no | A raw JWT (no `Bearer ` prefix), used only by `check_auth.py` as a fallback |
 
