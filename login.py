@@ -18,6 +18,21 @@ DEFAULT_CLIENT_ID = "d3590ed6-52b3-4102-aeff-aad2292ab01c"
 SCOPES = ["https://config.office.net/user_impersonation"]
 
 
+class NotSignedIn(RuntimeError):
+    """No usable cached sign-in; the user has to sign in again."""
+
+
+def sign_in(app, scopes, hint=None, method="device", on_code=None) -> dict:
+    """Sign in with the system browser (`interactive`) or the device code flow."""
+    if method == "interactive":
+        return app.acquire_token_interactive(scopes, login_hint=hint, timeout=300)
+    flow = app.initiate_device_flow(scopes)
+    if "user_code" not in flow:
+        return {"error": flow.get("error"), "error_description": flow.get("error_description")}
+    (on_code or (lambda f: print(f["message"], flush=True)))(flow)
+    return app.acquire_token_by_device_flow(flow)
+
+
 def load_env() -> None:
     path = ROOT / ".env"
     if not path.exists():
