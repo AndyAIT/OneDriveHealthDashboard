@@ -65,9 +65,10 @@ the port). The page walks you through everything:
 
 1. **Your account**: enter your partner user name (for example `you@partner.com`). The home tenant is
    filled in from the domain. This is saved to `.config.json` (git-ignored).
-2. **Office sign-in**: **Sign in with browser** opens a Microsoft sign-in window. If that doesn't work
-   (some environments block the redirect), choose **Use device code instead** and enter the code shown.
-3. **Graph sign-in**: the same, once, to discover your tenants.
+2. **Office sign-in**: device code only. Open the link shown, enter the code and approve MFA. (The Office
+   client doesn't allow a browser redirect to localhost; that fails with AADSTS50011.)
+3. **Graph sign-in**: **Sign in with browser**, or a device code if the browser option is blocked. Once,
+   to discover your tenants.
 4. **Discovery**: a progress bar runs while qualifying customer tenants are found (about a minute).
 
 After that the dashboard loads every tenant automatically. Each device shows the OneDrive version, error
@@ -109,7 +110,7 @@ M365_TENANT=customer.onmicrosoft.com .venv/bin/python onedrive_health.py
 | `403` HTML page from the gateway | The default Python User-Agent is blocked. The scripts set their own. |
 | `SSL: CERTIFICATE_VERIFY_FAILED` on macOS | Run "Install Certificates.command" for your Python, or rely on the `/etc/ssl/cert.pem` fallback. |
 | `401` from the API with a valid token | The tenant may not be usable through this route. Observed on some tenants; cause unconfirmed. |
-| Browser sign-in fails or shows a redirect error | Use **Use device code instead**. |
+| `AADSTS50011` on sign-in | Browser sign-in isn't supported for the Office client. Use the device code. |
 | Tenant missing from the list | No active GDAP relationship with the role, or your user isn't in the assigned group. |
 
 ## Security
