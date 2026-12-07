@@ -1,4 +1,4 @@
-# M365AppsAPI
+# OneDrive Health Dashboard
 
 Documented references for the M365 Apps Admin Center (config.office.com) backend APIs, plus a small
 Python toolkit that signs in with **GDAP delegated partner access** and shows **OneDrive sync health
@@ -53,8 +53,8 @@ redeeming the token avoids that.
 ## Install
 
 ```bash
-git clone https://github.com/andyait/m365appsapi.git
-cd m365appsapi
+git clone https://github.com/AndyAIT/OneDriveHealthDashboard.git
+cd OneDriveHealthDashboard
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt     # Windows: .venv\Scripts\pip
 ```
