@@ -21,7 +21,7 @@ tooling and dashboard are additions to it.
 | `check_auth.py` | Decodes the token, checks for the Office Apps Administrator role, calls a test endpoint |
 | `list_tenants.py` | Lists customer tenants where you hold Office Apps Administrator through an active GDAP relationship |
 | `onedrive_health.py` | Prints per-device OneDrive sync health (errors, last sync, last report) for one tenant |
-| `server.py`, `web/` | Local dashboard that combines the above across all qualifying tenants |
+| `server.py`, `web/` | Self-contained local dashboard: setup, sign-in, discovery and health for all qualifying tenants |
 
 ## How authentication works
 
@@ -29,7 +29,7 @@ The Admin Center needs a bearer token for the `https://config.office.net` resour
 **Office Apps Administrator** role. Partner users get that role in customer tenants through GDAP.
 
 1. You sign in once, with MFA, at your **partner (home) tenant** using the public Microsoft Office
-   client (`d3590ed6-52b3-4102-aeff-aad2292ab01c`) and the device code flow.
+   client (`d3590ed6-52b3-4102-aeff-aad2292ab01c`), either in the browser or with a device code.
 2. The refresh token is cached in `.token_cache.json`.
 3. For each customer tenant, the refresh token is redeemed against that tenant's authority to get a
    tenant-scoped access token. Nothing is created or changed in customer tenants.
@@ -50,66 +50,53 @@ redeeming the token avoids that.
 - Permission to sign in to Microsoft Graph Command Line Tools and consent to
   `DelegatedAdminRelationship.Read.All` (once, in your own tenant)
 
-## Install
+## Quick start
 
 ```bash
 git clone https://github.com/AndyAIT/OneDriveHealthDashboard.git
 cd OneDriveHealthDashboard
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt     # Windows: .venv\Scripts\pip
+.venv/bin/python server.py                    # Windows: .venv\Scripts\python
 ```
 
-## Configure
+`server.py` opens http://127.0.0.1:8765/ in your browser (use `--no-browser` to skip, `--port` to change
+the port). The page walks you through everything:
 
-```bash
-cp .env.example .env
-```
+1. **Your account**: enter your partner user name (for example `you@partner.com`). The home tenant is
+   filled in from the domain. This is saved to `.config.json` (git-ignored).
+2. **Office sign-in**: **Sign in with browser** opens a Microsoft sign-in window. If that doesn't work
+   (some environments block the redirect), choose **Use device code instead** and enter the code shown.
+3. **Graph sign-in**: the same, once, to discover your tenants.
+4. **Discovery**: a progress bar runs while qualifying customer tenants are found (about a minute).
 
-Edit `.env`:
-
-| Variable | Required | Meaning |
-|---|---|---|
-| `M365_HOME_TENANT` | yes | Your partner tenant domain or ID, where you sign in |
-| `M365_LOGIN_HINT` | yes | Your partner user name |
-| `M365_TENANT` | only for `check_auth.py` and `onedrive_health.py` | A customer tenant domain or ID |
-| `M365_CLIENT_ID` | no | Override the Office client ID |
-| `M365_BEARER_TOKEN` | no | A raw JWT (no `Bearer ` prefix), used only by `check_auth.py` as a fallback |
-
-`.env` is git-ignored. Never commit it.
-
-## Run
-
-Sign in once for the Office client (follow the device code prompt; approve the MFA push):
-
-```bash
-.venv/bin/python login.py
-.venv/bin/python check_auth.py        # confirms audience, tenant, role, and calls a test endpoint
-```
-
-Sign in once for Graph and list your qualifying tenants (second device code prompt):
-
-```bash
-.venv/bin/python list_tenants.py          # add --all to include tenants without the role
-```
-
-Start the dashboard:
-
-```bash
-.venv/bin/python server.py                # then open http://127.0.0.1:8765/
-```
-
-Click a tenant to load its devices, or use **Load all**. Each device shows the OneDrive version, error
+After that the dashboard loads every tenant automatically. Each device shows the OneDrive version, error
 count, last up-to-date sync and last report. Devices with errors, or no up-to-date sync for 7 days, are
-highlighted. Use **Refresh tenants** to re-run discovery (it takes about a minute).
+highlighted. Header buttons: **Refresh tenants**, **Reload data** and **Sign out** (deletes the cached
+sign-ins). If a sign-in expires, the page takes you back through the sign-in steps.
 
-For one tenant on the command line:
+### Optional: configure with `.env`
+
+Instead of the setup form you can copy `.env.example` to `.env` and set `M365_HOME_TENANT` and
+`M365_LOGIN_HINT`. Values in `.env` or the environment take precedence over `.config.json`.
+
+## Command-line tools (optional)
+
+The scripts still work on their own and share the same cached sign-in:
 
 ```bash
+.venv/bin/python login.py                  # Office sign-in (--flow device for a device code)
+.venv/bin/python check_auth.py             # confirms audience, tenant, role, calls a test endpoint
+.venv/bin/python list_tenants.py           # add --all to include tenants without the role
 M365_TENANT=customer.onmicrosoft.com .venv/bin/python onedrive_health.py
 ```
 
-The dashboard only reads cached sign-ins and never prompts. If it reports that you aren't signed in, run
-`login.py` and `list_tenants.py` again. Refresh tokens eventually expire, so expect to sign in again.
+| Variable | Used by | Meaning |
+|---|---|---|
+| `M365_HOME_TENANT`, `M365_LOGIN_HINT` | all | Partner tenant and user |
+| `M365_TENANT` | `check_auth.py`, `onedrive_health.py` | A customer tenant domain or ID |
+| `M365_CLIENT_ID` | no | Override the Office client ID |
+| `M365_BEARER_TOKEN` | `check_auth.py` | A raw JWT fallback |
 
 ## Troubleshooting
 
@@ -122,12 +109,13 @@ The dashboard only reads cached sign-ins and never prompts. If it reports that y
 | `403` HTML page from the gateway | The default Python User-Agent is blocked. The scripts set their own. |
 | `SSL: CERTIFICATE_VERIFY_FAILED` on macOS | Run "Install Certificates.command" for your Python, or rely on the `/etc/ssl/cert.pem` fallback. |
 | `401` from the API with a valid token | The tenant may not be usable through this route. Observed on some tenants; cause unconfirmed. |
+| Browser sign-in fails or shows a redirect error | Use **Use device code instead**. |
 | Tenant missing from the list | No active GDAP relationship with the role, or your user isn't in the assigned group. |
 
 ## Security
 
 Read [SECURITY.md](./SECURITY.md) before using this. In short: `.token_cache.json` is a powerful secret,
-the dashboard has no authentication and binds to localhost only, and everything is read-only.
+the dashboard binds to localhost only and rejects requests with a foreign Host or Origin, and everything is read-only.
 
 ## Roadmap ideas
 

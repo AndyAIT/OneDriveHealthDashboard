@@ -51,7 +51,7 @@ def get_token(home_tenant, user, interactive=True):
     result = app.acquire_token_silent(SCOPES, account=accounts[0]) if accounts else None
     if not result or "access_token" not in result:
         if not interactive:
-            raise RuntimeError("Not signed in for Graph; run list_tenants.py once")
+            raise login.NotSignedIn("Not signed in for Graph")
         flow = app.initiate_device_flow(SCOPES)
         if "user_code" not in flow:
             sys.exit(f"Device flow failed: {flow.get('error_description')}")
@@ -63,12 +63,18 @@ def get_token(home_tenant, user, interactive=True):
     return result["access_token"]
 
 
-def find_tenants(token):
-    """Rows of (customer name, tenant id, GDAP end date, has Office Apps Admin)."""
+def find_tenants(token, progress=None):
+    """Rows of (customer name, tenant id, GDAP end date, has Office Apps Admin).
+
+    `progress(done, total)` is called as each relationship is checked.
+    """
     my_groups = set(graph("POST", "/me/getMemberObjects", token, {"securityEnabledOnly": True})["value"])
     flt = urllib.parse.quote("status eq 'active'")
+    rels = list(pages(f"/tenantRelationships/delegatedAdminRelationships?$filter={flt}", token))
     rows = []
-    for rel in pages(f"/tenantRelationships/delegatedAdminRelationships?$filter={flt}", token):
+    for i, rel in enumerate(rels):
+        if progress:
+            progress(i, len(rels))
         has_role = False
         for asg in pages(f"/tenantRelationships/delegatedAdminRelationships/{rel['id']}/accessAssignments", token):
             roles = {r["roleDefinitionId"] for r in asg.get("accessDetails", {}).get("unifiedRoles", [])}
@@ -78,6 +84,8 @@ def find_tenants(token):
                 break
         rows.append((rel["customer"].get("displayName"), rel["customer"]["tenantId"],
                      (rel.get("endDateTime") or "")[:10], has_role))
+    if progress:
+        progress(len(rels), len(rels))
     return rows
 
 

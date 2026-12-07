@@ -8,10 +8,12 @@
   body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
   header { background: #1f2937; color: #fff; padding: 14px 24px; display: flex; gap: 16px; align-items: center; }
   header h1 { font-size: 18px; margin: 0; flex: 1; }
+  header h1 small { font-weight: 400; color: #9ca3af; font-size: 12px; margin-left: 6px; }
   button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
   button.secondary { background: #4b5563; }
+  button:disabled { opacity: .5; cursor: default; }
   main { padding: 20px 24px; max-width: 1200px; margin: 0 auto; }
-  .tenant { background: #fff; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 1px 2px #0002; }
+  .tenant, .step { background: #fff; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 1px 2px #0002; }
   .tenant > .head { display: flex; gap: 12px; align-items: center; padding: 12px 16px; cursor: pointer; }
   .tenant .name { font-weight: 600; flex: 1; }
   .tenant .tid { color: #6b7280; font-size: 12px; font-family: ui-monospace, monospace; }
@@ -25,20 +27,34 @@
   th { color: #6b7280; font-weight: 500; font-size: 12px; }
   .err { color: #991b1b; }
   .msg { padding: 12px 16px; color: #6b7280; }
+  .step { padding: 14px 18px; }
+  .step h2 { font-size: 15px; margin: 0 0 6px; }
+  .step.done h2::before { content: "\2713  "; color: #059669; }
+  .step.wait { opacity: .55; }
+  .step p { margin: 4px 0 10px; color: #4b5563; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input { padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; min-width: 240px; }
+  .code { font: 600 22px ui-monospace, monospace; letter-spacing: 2px; background: #eff6ff; padding: 6px 12px; border-radius: 6px; }
+  .box { background: #eff6ff; border-radius: 6px; padding: 10px 12px; margin-top: 8px; }
+  .box.error { background: #fee2e2; color: #991b1b; }
+  .bar { height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; width: 0; background: #2563eb; transition: width .3s; }
 </style>
 </head>
 <body>
 <header>
-  <h1>OneDrive sync health</h1>
+  <h1>OneDrive sync health<small id="version"></small></h1>
   <span id="summary"></span>
-  <button id="reloadTenants" class="secondary">Refresh tenants</button>
-  <button id="loadAll">Load all</button>
+  <button id="reloadTenants" class="secondary" hidden>Refresh tenants</button>
+  <button id="reloadData" hidden>Reload data</button>
+  <button id="signOut" class="secondary" hidden>Sign out</button>
 </header>
-<main id="main"><div class="msg">Loading tenants...</div></main>
+<main id="main"><div class="msg">Loading...</div></main>
 <script>
-const STALE_DAYS = 7;
+const STALE_DAYS = 7, CONCURRENCY = 3;
 const main = document.getElementById("main");
-const cards = [];
+const $ = id => document.getElementById(id);
+let cards = [], showing = false, timer = null, setupKey = null, bar = null, editing = false;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -49,34 +65,164 @@ function el(tag, cls, text) {
 const fmt = s => s ? new Date(s).toLocaleString() : "-";
 const isStale = s => !s || (Date.now() - new Date(s)) > STALE_DAYS * 864e5;
 
-async function getJson(url) {
-  const r = await fetch(url);
+async function api(url, body) {
+  const r = await fetch(url, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error || r.status);
+  if (!r.ok) { const e = new Error(j.error || r.status); e.signin = j.signin; throw e; }
   return j;
+}
+
+function restart() {
+  showing = false; setupKey = null; clearTimeout(timer);
+  for (const id of ["reloadTenants", "reloadData"]) $(id).hidden = true;
+  tick();
+}
+
+async function tick() {
+  let st;
+  try { st = await api("/api/status"); }
+  catch (e) { main.replaceChildren(el("div", "msg err", "Cannot reach the server: " + e.message)); return; }
+  $("version").textContent = "v" + st.version;
+  $("signOut").hidden = !(st.office || st.graph);
+  const ready = st.configured && st.office && st.graph && st.discovery.state === "done";
+  if (ready) { if (!showing) await showTenants(); return; }
+  renderSetup(st);
+  timer = setTimeout(tick, 1500);
+}
+
+function step(title, desc, state) {
+  const s = el("div", "step " + state);
+  s.append(el("h2", "", title));
+  if (desc) s.append(el("p", "", desc));
+  return s;
+}
+
+function renderSetup(st) {
+  const key = JSON.stringify([st.configured, editing, st.office, st.graph, st.signin, st.discovery.state, st.discovery.error]);
+  if (key === setupKey) { updateBar(st); return; }
+  setupKey = key;
+  main.replaceChildren();
+  $("summary").textContent = "";
+
+  // Step 1: account
+  const s1 = step("1. Your partner account",
+    st.configured && !editing ? `${st.loginHint} (sign-in tenant ${st.homeTenant})`
+      : "The partner tenant where you sign in and hold your GDAP roles.", st.configured && !editing ? "done" : "");
+  if (!st.configured || editing) {
+    const user = el("input"); user.placeholder = "you@partner.com"; user.value = st.loginHint || "";
+    const tenant = el("input"); tenant.placeholder = "partner.com (tenant domain or ID)"; tenant.value = st.homeTenant || "";
+    user.oninput = () => { if (!tenant.dataset.touched) tenant.value = user.value.split("@")[1] || ""; };
+    tenant.oninput = () => { tenant.dataset.touched = "1"; };
+    const save = el("button", "", "Save");
+    const err = el("div", "box error"); err.hidden = true;
+    save.onclick = async () => {
+      try { await api("/api/config", { homeTenant: tenant.value, loginHint: user.value }); editing = false; restart(); }
+      catch (e) { err.textContent = e.message; err.hidden = false; }
+    };
+    const row = el("div", "row"); row.append(user, tenant, save);
+    s1.append(row, err);
+  } else if (!st.configFromEnv) {
+    const b = el("button", "secondary", "Change"); b.onclick = () => { editing = true; setupKey = null; tick(); };
+    s1.append(b);
+  }
+  main.append(s1);
+
+  // Steps 2 and 3: sign-ins
+  const pending = st.signin.state === "pending";
+  const signStep = (kind, title, desc, done, enabled) => {
+    const s = step(title, desc, done ? "done" : enabled ? "" : "wait");
+    if (done || !enabled) return s;
+    const mine = st.signin.kind === kind;
+    const row = el("div", "row");
+    const a = el("button", "", "Sign in with browser"); a.disabled = pending;
+    const b = el("button", "secondary", "Use device code instead"); b.disabled = pending;
+    const start = method => async () => {
+      try { await api("/api/signin", { kind, method }); setupKey = null; tick(); } catch (e) { alert(e.message); }
+    };
+    a.onclick = start("interactive"); b.onclick = start("device");
+    row.append(a, b);
+    s.append(row);
+    if (mine && pending) {
+      const box = el("div", "box");
+      if (st.signin.method === "device") {
+        if (st.signin.userCode) {
+          box.append(el("div", "", "Open "), el("div", "code", st.signin.userCode));
+          const link = el("a", "", st.signin.url); link.href = st.signin.url; link.target = "_blank";
+          box.firstChild.append(link, document.createTextNode(" and enter this code:"));
+        } else box.textContent = "Requesting a code...";
+      } else box.textContent = "A Microsoft sign-in window should have opened. Complete it there (times out after 5 minutes).";
+      s.append(box);
+    }
+    if (mine && st.signin.state === "error") {
+      const box = el("div", "box error", st.signin.error);
+      if (st.signin.method === "interactive") box.append(el("div", "", "If browser sign-in isn't allowed here, use the device code instead."));
+      s.append(box);
+    }
+    return s;
+  };
+  main.append(signStep("office", "2. Sign in for OneDrive health data",
+    "Approve the MFA prompt. This session is reused for every customer tenant.", st.office, st.configured));
+  main.append(signStep("graph", "3. Sign in to list your customers",
+    "A second sign-in that reads your GDAP relationships from Microsoft Graph (read-only).", st.graph, st.configured && st.office));
+
+  // Step 4: discovery
+  const d = st.discovery;
+  const s4 = step("4. Find tenants where you are Office Apps Administrator",
+    d.state === "running" ? "Checking your GDAP relationships..." : "", d.state === "done" ? "done" : st.graph && st.office ? "" : "wait");
+  if (d.state === "running") {
+    const b = el("div", "bar"); bar = el("div"); b.append(bar); s4.append(b); updateBar(st);
+  }
+  if (d.state === "error") {
+    s4.append(el("div", "box error", d.error));
+    const r = el("button", "", "Retry"); r.onclick = async () => { await api("/api/tenants/refresh", {}); setupKey = null; tick(); };
+    s4.append(r);
+  }
+  main.append(s4);
+}
+
+function updateBar(st) {
+  const d = st.discovery;
+  if (bar && d.total) bar.style.width = Math.round(100 * d.done / d.total) + "%";
+}
+
+async function showTenants() {
+  showing = true; cards = []; setupKey = null;
+  main.replaceChildren(el("div", "msg", "Loading tenants..."));
+  try {
+    const tenants = await api("/api/tenants");
+    main.replaceChildren();
+    for (const t of tenants) { const c = makeCard(t); cards.push(c); main.append(c); }
+    if (!tenants.length) main.append(el("div", "msg", "No tenants with Office Apps Administrator found."));
+    for (const id of ["reloadTenants", "reloadData"]) $(id).hidden = false;
+    updateSummary();
+    loadAll();
+  } catch (e) { main.replaceChildren(el("div", "msg err", "Failed: " + e.message)); }
+}
+
+async function loadAll() {
+  const queue = cards.slice();
+  await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
+    while (queue.length) await queue.shift().load();
+  }));
 }
 
 function makeCard(t) {
   const card = el("div", "tenant");
   const head = el("div", "head");
-  const name = el("div", "name", t.name);
-  const tid = el("span", "tid", t.tenantId);
   const status = el("span", "pill", "not loaded");
-  head.append(name, tid, status);
-  const table = el("table");
-  const body = el("tbody");
-  const thead = el("thead");
-  const hr = el("tr");
+  head.append(el("div", "name", t.name), el("span", "tid", t.tenantId), status);
+  const table = el("table"), body = el("tbody"), thead = el("thead"), hr = el("tr");
   ["Device", "User", "OneDrive", "Errors", "Last up-to-date sync", "Last report"].forEach(h => hr.append(el("th", "", h)));
   thead.append(hr);
   table.append(thead, body);
   card.append(head, table);
-  head.onclick = () => { card.classList.toggle("open"); if (!card.loaded) load(); };
+  head.onclick = () => card.classList.toggle("open");
 
-  async function load() {
+  card.load = async () => {
     status.className = "pill"; status.textContent = "loading...";
     try {
-      const rows = await getJson("/api/health?tenant=" + encodeURIComponent(t.tenantId));
+      const rows = await api("/api/health?tenant=" + encodeURIComponent(t.tenantId));
       body.replaceChildren();
       let errs = 0, stale = 0;
       for (const r of rows) {
@@ -90,54 +236,39 @@ function makeCard(t) {
                   el("td", old ? "err" : "", fmt(r.lastUpToDateSyncTimestamp)), el("td", "", fmt(r.reportTimestamp)));
         body.append(tr);
         for (const d of r.errorDetails || []) {
-          const etr = el("tr");
-          const c = el("td", "err", typeof d === "string" ? d : JSON.stringify(d));
-          c.colSpan = 6;
-          etr.append(c);
-          body.append(etr);
+          const etr = el("tr"), c = el("td", "err", typeof d === "string" ? d : JSON.stringify(d));
+          c.colSpan = 6; etr.append(c); body.append(etr);
         }
       }
-      card.loaded = true;
       card.stats = { devices: rows.length, errs, stale };
       status.textContent = `${rows.length} devices, ${errs} with errors, ${stale} stale`;
       status.className = "pill " + (errs ? "bad" : stale ? "warn" : "ok");
     } catch (e) {
+      if (e.signin) { restart(); return; }
+      card.stats = null;
       status.textContent = "failed: " + e.message;
       status.className = "pill bad";
     }
     updateSummary();
-  }
-  card.load = load;
+  };
   return card;
 }
 
 function updateSummary() {
   const done = cards.filter(c => c.stats);
   const sum = k => done.reduce((a, c) => a + c.stats[k], 0);
-  document.getElementById("summary").textContent = done.length
+  $("summary").textContent = done.length
     ? `${done.length}/${cards.length} loaded | ${sum("devices")} devices | ${sum("errs")} with errors | ${sum("stale")} stale (>${STALE_DAYS}d)`
     : "";
 }
 
-async function loadTenants(refresh) {
-  main.replaceChildren(el("div", "msg", "Loading tenants (this can take a minute on refresh)..."));
-  try {
-    const tenants = await getJson("/api/tenants" + (refresh ? "?refresh=1" : ""));
-    cards.length = 0;
-    main.replaceChildren();
-    for (const t of tenants) { const c = makeCard(t); cards.push(c); main.append(c); }
-    if (!tenants.length) main.append(el("div", "msg", "No tenants with Office Apps Administrator found."));
-    updateSummary();
-  } catch (e) {
-    main.replaceChildren(el("div", "msg err", "Failed: " + e.message));
-  }
-}
-
-document.getElementById("reloadTenants").onclick = () => loadTenants(true);
-document.getElementById("loadAll").onclick = async () => {
-  for (const c of cards) await c.load();
+$("reloadTenants").onclick = async () => { await api("/api/tenants/refresh", {}); restart(); };
+$("reloadData").onclick = () => { cards.forEach(c => { c.stats = null; }); loadAll(); };
+$("signOut").onclick = async () => {
+  if (!confirm("Sign out and delete the cached sign-ins on this machine?")) return;
+  await api("/api/signout", {}); restart();
 };
-loadTenants(false);
+tick();
 </script>
 </body>
 </html>
